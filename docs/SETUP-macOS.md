@@ -137,6 +137,17 @@ openn3display analog-update
 `analog-install-menu`/`analog-update` refuse to touch `/vendor` without a verified
 backup in the config `backup_dir`, so do step 2 first.
 
+> [!WARNING]
+> The on-goggles **Settings → Analog menu** and **Persistent Root** are the
+> fragile part on N3 (see issue #6): the menu helper may not come online and the
+> transaction can roll back incompletely. Because the `/vendor` write is atomic
+> and the on-device guard force-remounts `/vendor` read-only on any
+> disconnect/timeout, a failed attempt leaves the goggles bootable and stock
+> (only inert extra files in `/vendor`), recoverable with `analog-remove-menu` or
+> a backup restore — **but if you only need the receiver, skip the menu and drive
+> it tethered from the Mac**, which is reliable. Both of these steps also run the
+> `dji_services` RCE, so on macOS they must be run under `sudo` (see §1).
+
 ---
 
 ## 5. Use it
@@ -152,6 +163,24 @@ Remember step 3: if you power-cycled the goggles, recreate the `no_dcfit` marker
 before `analog-start` (the helper script does this for you).
 
 ---
+
+## Startup time
+
+A cold `analog-start` → video takes roughly **9 s**, spent on:
+
+| Stage | ~time | notes |
+|---|---|---|
+| Stop the DJI O4 UI (clean display handoff) | ~1.7 s | required |
+| Sparrow2 re-stage (`lk_load` stages 12 radio images → hook → re-enumerate) | ~3–4 s | the biggest cost |
+| Daemon start + diversity probe + DMA lock | ~3 s | — |
+
+The **first start after a power-on is unavoidably the slow one** (cold radio).
+The re-stage dominates and is paid on *every* start because `stop` reverts the
+Sparrow2 to stock O4. `rf_switch` already has a fast path — if the hook is still
+live it logs `hook already active` and skips the re-stage — so **staying in
+analog (not reverting on stop) makes subsequent starts ~3–4 s faster**. A
+"stop but keep the hook" mode would be a worthwhile upstream addition for
+analog-only sessions (digital O4 stays unavailable until a revert or reboot).
 
 ## Troubleshooting
 
