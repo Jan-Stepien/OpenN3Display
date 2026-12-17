@@ -27,7 +27,20 @@ RCE="$N3_OPENDJI/tools/duml/exp_blackbox_rce.py"
 
 die() { echo "error: $*" >&2; exit 1; }
 have_adb() { adb devices 2>/dev/null | grep -q '	device$'; }
-need_adb() { have_adb || die "no adb device — run '$0 enable-adb' first"; }
+# A USB re-enumeration (UI stop / dji_services DUML call) leaves adb stuck
+# "offline"; `get-state` never clears it, but `reconnect offline` does.
+recover_adb() {
+  have_adb && return 0
+  local i=0
+  while [ $i -lt 6 ]; do
+    adb reconnect offline >/dev/null 2>&1; sleep 1; have_adb && return 0
+    adb reconnect         >/dev/null 2>&1; sleep 1; have_adb && return 0
+    i=$((i + 1))
+  done
+  adb kill-server >/dev/null 2>&1; adb start-server >/dev/null 2>&1; sleep 2
+  have_adb
+}
+need_adb() { have_adb || recover_adb || die "no adb device — run '$0 enable-adb' first"; }
 
 # Frequency tables (MHz), matching openn3display.analog.FPV_BANDS.
 freq() {
@@ -70,6 +83,7 @@ cmd_stop()   { need_adb; adb shell "sh $LAUNCHER stop"   2>&1 | tail -2; }
 cmd_tune()   { need_adb; local b=${1:?band} c=${2:?ch}; adb shell "sh $LAUNCHER tune $(echo "$b"|tr a-z A-Z) $c $(freq "$b" "$c")"; }
 cmd_scan()   { need_adb; adb shell "sh $LAUNCHER scan"; }
 cmd_status() { need_adb; adb shell "sh $LAUNCHER status"; }
+cmd_reconnect() { recover_adb && echo "adb: device online" || die "adb still offline — power-cycle the goggles"; }
 
 cmd_doctor() {
   echo "adb:    $(command -v adb || echo MISSING)"
@@ -96,6 +110,7 @@ n3-mac.sh — macOS helper for OpenN3Display analog RX (fw 01.00.0900 only)
   $0 scan                   sweep Raceband R1-R8
   $0 stop                   stop analog, restore the stock O4 UI
   $0 status                 live receiver status
+  $0 reconnect              clear a stuck adb "offline" after a re-enumeration
 
 Backup / Persistent Root / Settings-menu install: use the CLI, e.g.
   openn3display backup-vendor --backup-dir ~/n3-backup
@@ -113,6 +128,7 @@ case "${1:-}" in
   tune)         shift; cmd_tune "$@" ;;
   scan)         shift; cmd_scan "$@" ;;
   status)       shift; cmd_status "$@" ;;
+  reconnect)    shift; cmd_reconnect "$@" ;;
   ""|-h|--help|help) usage ;;
   *) usage; exit 1 ;;
 esac

@@ -137,16 +137,24 @@ openn3display analog-update
 `analog-install-menu`/`analog-update` refuse to touch `/vendor` without a verified
 backup in the config `backup_dir`, so do step 2 first.
 
-> [!WARNING]
-> The on-goggles **Settings → Analog menu** and **Persistent Root** are the
-> fragile part on N3 (see issue #6): the menu helper may not come online and the
-> transaction can roll back incompletely. Because the `/vendor` write is atomic
-> and the on-device guard force-remounts `/vendor` read-only on any
-> disconnect/timeout, a failed attempt leaves the goggles bootable and stock
-> (only inert extra files in `/vendor`), recoverable with `analog-remove-menu` or
-> a backup restore — **but if you only need the receiver, skip the menu and drive
-> it tethered from the Mac**, which is reliable. Both of these steps also run the
-> `dji_services` RCE, so on macOS they must be run under `sudo` (see §1).
+Once ADB is up (step 1), these steps do **not** need `sudo` — they drive the
+device over the existing root-ADB session. Keep `auto_enable_adb: false` in
+`~/.openn3display/settings.json` so the CLI doesn't try to re-run the RCE while
+ADB is already connected.
+
+> [!IMPORTANT]
+> **macOS: run `analog-install-menu` resiliently.** Installing the menu stops the
+> goggles UI and makes several `dji_services` DUML calls; each one re-enumerates
+> USB and briefly leaves ADB stuck in the **`offline`** state. `adb get-state`
+> alone never clears that — an explicit **`adb reconnect offline`** does. Without
+> that recovery the install aborts with `adb: device offline` or
+> *"menu helper did not come online"* (this is the real cause of the N3 menu
+> "fragility" in issue #6 on macOS — a transport hiccup, not a brick). The install
+> is **atomic**: the on-device guard force-remounts `/vendor` read-only on any
+> disconnect/timeout, so a failed attempt leaves the goggles bootable and stock
+> (only inert extra files in `/vendor`), clearable with `analog-remove-menu`. See
+> the Troubleshooting row below for the fix; once it's in place the menu + boot
+> persistence install cleanly and survive power-cycles.
 
 ---
 
@@ -161,6 +169,13 @@ openn3display analog-stop                 # restores the stock O4 UI
 
 Remember step 3: if you power-cycled the goggles, recreate the `no_dcfit` marker
 before `analog-start` (the helper script does this for you).
+
+**Untethered (no Mac):** with Persistent Root + the menu installed, just power on
+the goggles — `persist.sh` re-enables root ADB, `on_boot.sh` re-stages the
+binaries and launches the menu supervisor, and **Settings → Analog** appears in
+the goggles UI. Toggle it there to start/stop analog with no Mac attached. The
+Mac is then only needed to change firmware, re-image, or uninstall. (`no_dcfit`
+persists on `/data`, so the on-goggles start gets the DC-tracker fix too.)
 
 ---
 
@@ -191,6 +206,10 @@ analog-only sessions (digital O4 stays unavailable until a revert or reboot).
 | `No backend available` / libusb not found | `export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib`. |
 | Black screen, no snow, `got=0/0`, reverts to DJI | DC tracker — create `/data/local/tmp/odji/no_dcfit` (step 3). |
 | `adb` doesn't see the goggles after step 1 | Wait ~6 s, `adb kill-server && adb start-server`; re-plug if needed. |
+| Menu install aborts: `adb: device offline` / *"menu helper did not come online"* | The UI-stop/`dji_services` DUML cycle left ADB stuck `offline`. Clear it with **`adb reconnect offline`** (then `adb reconnect`, then `adb kill-server && adb start-server`). `shell()` needs to retry transport errors this way through the whole install; `wait_for_adb_ready` polling `get-state` is not enough. Run the install in the background — with the retries it takes a few minutes, not 120 s. |
+| `persist-status` / `analog-status` print wrong state *or* knock ADB offline | Those read via `dji_services`, which cycles USB off the ADB interface on macOS. Verify with direct ADB reads instead: `pgrep -f n3_menu_supervisor`, `sha256sum /vendor/mod_n3_menu.so`, `cat /data/local/tmp/odji/n3_menu.log` (expect *"mod_n3_menu initialized cleanly"*), `grep ' /vendor ' /proc/mounts` (expect `ro`). `/cache/upgrade_test` files read as *"Permission denied"* from the ADB `su` context — that means they **exist** (SELinux-protected), i.e. Persistent Root is armed. If ADB drops, power-cycle to let `persist.sh` re-enable it. |
+| `adb reboot` does nothing / `reboot: Success` but no reboot | `adb reboot` and `setprop sys.powerctl` are blocked on N3. **Physically power-cycle** (hold power off, then on) to reboot; Persistent Root re-enables root ADB on the next boot. |
+| Device held by `DJIService` (`USBError` on step 1, `UsbExclusiveOwner … DJIService`) | Quit **DJI Assistant 2** first — it claims the goggles' USB interface exclusively. |
 | Analog never locks even with a signal | Confirm your drone's VTX channel on known-good goggles; the receiver needs a live carrier to lock. |
 
 See [SETUP.md](SETUP.md) for the Windows workflow and [SAFETY.md](SAFETY.md) for
